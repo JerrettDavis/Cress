@@ -83,6 +83,16 @@ test('loads the suggested workspace through the in-app picker and exposes explor
   await expect(page.locator('[data-testid^="explorer-flow-"]').first()).toBeVisible();
 });
 
+test('does not click through a picker that opens between retries', async ({ page }) => {
+  await page.setContent(`
+    <button id="open" onclick="setTimeout(() => document.getElementById('dialog').hidden = false, 1100)">Open</button>
+    <div id="dialog" hidden style="position: fixed; inset: 0; background: white">Dialog</div>
+  `);
+
+  await clickUntilVisible(page, page.locator('#open'), page.locator('#dialog'));
+  await expect(page.locator('#dialog')).toBeVisible();
+});
+
 test('keeps the global control center available across routes after a demo loads', async ({ page }) => {
   await loadBuiltInDemo(page);
 
@@ -258,7 +268,18 @@ async function loadBuiltInDemo(page: Page): Promise<void> {
 
 async function clickUntilVisible(page: Page, trigger: Locator, target: Locator): Promise<void> {
   for (let attempt = 0; attempt < 12; attempt += 1) {
-    await trigger.click();
+    if (await target.isVisible()) {
+      return;
+    }
+
+    try {
+      await trigger.click({ timeout: 1000 });
+    } catch (error) {
+      if (await target.isVisible()) {
+        return;
+      }
+      throw error;
+    }
     try {
       await expect(target).toBeVisible({ timeout: 1000 });
       return;

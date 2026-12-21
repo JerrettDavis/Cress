@@ -1,14 +1,21 @@
 name: Dependabot auto-merge
 on:
   pull_request_target:
+  workflow_run:
+    workflows: [CI, CodeQL]
+    types: [completed]
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
 jobs:
   auto-merge:
-    if: github.actor == 'dependabot[bot]'
+    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Dependabot metadata
@@ -22,3 +29,39 @@ jobs:
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  verify-bot-merge:
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: cress-bot-post-merge-verification
+      cancel-in-progress: false
+    steps:
+      - name: Dispatch missing default-branch verification
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const repository = (await github.rest.repos.get({owner, repo})).data;
+            const branch = (await github.rest.repos.getBranch({
+              owner, repo, branch: repository.default_branch
+            })).data;
+            const sha = branch.commit.sha;
+            const prs = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit,
+              {owner, repo, commit_sha: sha, per_page: 100});
+            if (!prs.some(pr => pr.merged_at && pr.merge_commit_sha === sha &&
+                pr.user.login === 'dependabot[bot]')) return;
+            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo,
+              {owner, repo, head_sha: sha, per_page: 100});
+            for (const [path, workflow_id] of [
+              ['.github/workflows/ci.yml', 'ci.yml'],
+              ['.github/workflows/codeql.yml', 'codeql.yml']
+            ]) {
+              if (runs.some(run => run.head_sha === sha &&
+                  run.path.split('@')[0] === path &&
+                  ['push', 'workflow_dispatch'].includes(run.event))) continue;
+              await github.rest.actions.createWorkflowDispatch({
+                owner, repo, workflow_id, ref: repository.default_branch
+              });
+              core.info(`Dispatched ${workflow_id} for ${sha}`);
+            }
